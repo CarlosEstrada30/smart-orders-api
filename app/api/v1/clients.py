@@ -1,10 +1,13 @@
-from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
+from typing import List, Optional, Union
+from fastapi import (
+    APIRouter, Depends, HTTPException, status, UploadFile, File, Query
+)
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 import io
 from ...schemas.client import ClientCreate, ClientUpdate, ClientResponse
 from ...schemas.bulk_upload import ClientBulkUploadResult
+from ...schemas.pagination import PaginatedResponse
 from ...services.client_service import ClientService
 from ...utils.excel_utils import ExcelGenerator
 from ..dependencies import get_client_service
@@ -29,19 +32,47 @@ def create_client(
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.get("/", response_model=List[ClientResponse])
+# Máximo de registros por página cuando paginated=True
+MAX_CLIENTS_PAGE_SIZE = 100
+
+
+@router.get("/",
+            response_model=Union[List[ClientResponse],
+                                 PaginatedResponse[ClientResponse]])
 def get_clients(
-    skip: int = 0,
-    limit: int = 1000,
+    skip: int = Query(0, ge=0, description="Number of records to skip"),
+    limit: int = Query(1000, ge=1, description="Maximum number of records"),
     active_only: bool = False,
+    search: Optional[str] = Query(
+        None,
+        max_length=100,
+        description="Search by name, phone, NIT, email or address"),
+    paginated: bool = Query(
+        False,
+        description="Return paginated response with metadata"),
     db: Session = Depends(get_tenant_db),
     client_service: ClientService = Depends(get_client_service),
     current_user: User = Depends(get_current_active_user)
 ):
-    """Get all clients (requires authentication)"""
-    if active_only:
-        return client_service.get_active_clients(db, skip=skip, limit=limit)
-    return client_service.get_clients(db, skip=skip, limit=limit)
+    """Get clients (requires authentication)
+
+    - paginated=True: returns PaginatedResponse with items and pagination
+      metadata. limit is capped at 100 per page and search is applied.
+    - paginated=False: returns List[ClientResponse] for backward
+      compatibility.
+
+    Results are always ordered by name and id so pages are stable.
+    """
+    if paginated:
+        return client_service.get_clients_paginated(
+            db,
+            search=search,
+            active_only=active_only,
+            skip=skip,
+            limit=min(limit, MAX_CLIENTS_PAGE_SIZE),
+        )
+    return client_service.get_clients_filtered(
+        db, search=search, active_only=active_only, skip=skip, limit=limit)
 
 
 @router.get("/search", response_model=List[ClientResponse])
@@ -58,8 +89,8 @@ def search_clients(
 @router.get("/export")
 async def export_clients(
     active_only: bool = False,
-    skip: int = 0,
-    limit: int = 10000,
+    skip: int = Query(0, ge=0),
+    limit: Optional[int] = Query(None, ge=1),
     db: Session = Depends(get_tenant_db),
     client_service: ClientService = Depends(get_client_service),
     current_user: User = Depends(get_current_active_user)
@@ -70,16 +101,14 @@ async def export_clients(
     Parameters:
     - active_only: Export only active clients (default: false)
     - skip: Number of records to skip (default: 0)
-    - limit: Maximum number of records to export (default: 10000)
+    - limit: Maximum number of records to export (default: all)
 
     Returns an Excel file with the same format as the import template.
     """
     try:
         # Get clients data
-        if active_only:
-            clients = client_service.get_active_clients(db, skip=skip, limit=limit)
-        else:
-            clients = client_service.get_clients(db, skip=skip, limit=limit)
+        clients = client_service.get_clients_filtered(
+            db, active_only=active_only, skip=skip, limit=limit)
 
         # Convert to dict format for Excel generator
         clients_data = []
