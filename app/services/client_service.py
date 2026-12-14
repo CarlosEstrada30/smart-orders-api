@@ -2,7 +2,8 @@ from typing import Optional, List
 from sqlalchemy.orm import Session
 from pydantic import ValidationError
 from ..repositories.client_repository import ClientRepository
-from ..schemas.client import ClientCreate, ClientUpdate
+from ..schemas.client import ClientCreate, ClientUpdate, ClientResponse
+from ..schemas.pagination import PaginatedResponse
 from ..schemas.bulk_upload import ClientBulkUploadResult, BulkUploadError
 from ..models.client import Client
 from ..utils.excel_utils import ExcelProcessor
@@ -23,7 +24,38 @@ class ClientService:
 
     def get_clients(self, db: Session, skip: int = 0,
                     limit: int = 100) -> List[Client]:
-        return self.repository.get_multi(db, skip=skip, limit=limit)
+        return self.repository.get_filtered(db, skip=skip, limit=limit)
+
+    def get_clients_filtered(
+            self,
+            db: Session,
+            *,
+            search: Optional[str] = None,
+            active_only: bool = False,
+            skip: int = 0,
+            limit: Optional[int] = 100) -> List[Client]:
+        """Obtiene clientes filtrados como lista, con orden estable."""
+        return self.repository.get_filtered(
+            db, search=search, active_only=active_only,
+            skip=skip, limit=limit)
+
+    def get_clients_paginated(
+            self,
+            db: Session,
+            *,
+            search: Optional[str] = None,
+            active_only: bool = False,
+            skip: int = 0,
+            limit: int = 50) -> PaginatedResponse[ClientResponse]:
+        """Obtiene una página de clientes con búsqueda y total."""
+        clients = self.repository.get_filtered(
+            db, search=search, active_only=active_only,
+            skip=skip, limit=limit)
+        total = self.repository.count_filtered(
+            db, search=search, active_only=active_only)
+        items = [ClientResponse.model_validate(c) for c in clients]
+        return PaginatedResponse.create(
+            items=items, total=total, skip=skip, limit=limit)
 
     def get_active_clients(
             self,
